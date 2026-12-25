@@ -239,7 +239,8 @@
   .pos-controles .icone svg { width: 20px; height: 20px; }
   #posStatus { color: var(--suave); font-size: .92rem; min-height: 1.4em; margin: 0; }
   #posStatus.erro { color: #f3c2b8; }
-  #posLeitura { background: var(--painel-2); border-radius: 10px; padding: 10px 12px; font-size: .88rem; margin: 0; }
+  #posLeitura { background: var(--painel-2); border-radius: 10px; padding: 10px 12px; font-size: .88rem; margin: 0; display: grid; gap: 8px; }
+  #posGirar { padding: 9px; font-size: .85rem; }
   .pos-botoes { display: grid; gap: 8px; }
   .linhas-pos { list-style: none; margin: 10px 0 0; padding: 0; display: grid; gap: 6px; }
   .linhas-pos button { width: 100%; display: flex; gap: 10px; align-items: flex-start; text-align: left; border: 1px solid transparent; background: var(--painel-2); border-radius: 10px; padding: 9px 10px; cursor: pointer; }
@@ -464,7 +465,10 @@
     <input type="file" id="posArquivo" accept="image/*" hidden>
   </div>
   <p id="posStatus" aria-live="polite"></p>
-  <p id="posLeitura" hidden></p>
+  <div id="posLeitura" hidden>
+    <span id="posLeituraTexto"></span>
+    <button id="posGirar" class="botao-secundario">Ficou de cabeça para baixo? Girar</button>
+  </div>
 
   <div class="tab-wrap">
     <div class="barra-aval" id="posBarra"><div></div></div>
@@ -518,9 +522,17 @@
     <img id="posFoto" alt="Imagem carregada do tabuleiro">
   </details>
 
+  <details class="bloco" id="posCalBox">
+    <summary>Ensinar o app a ler seus prints</summary>
+    <p id="posCalEstado"></p>
+    <p>No app em que vocês jogam, abra uma partida nova (ou o tabuleiro de análise) <b>antes do primeiro lance</b>, tire um print da tela e carregue aqui. Com ele o Chesszebu aprende como são as peças e o tabuleiro desse app, e depois lê os seus prints sozinho, de graça e sem internet.</p>
+    <button id="posCalibrar" class="botao-secundario" style="width:100%">Carregar print da posição inicial</button>
+    <input type="file" id="posCalArquivo" accept="image/*" hidden>
+  </details>
+
   <details class="bloco" id="posChaveBox">
-    <summary>Leitura automática da imagem</summary>
-    <p>Para reconhecer as peças sozinho, o app usa a IA do Claude (Anthropic). Crie uma chave no Claude Console (platform.claude.com), em API Keys, e cole aqui. Ela fica salva só neste aparelho. Cada leitura custa uns 5 a 15 centavos de dólar.</p>
+    <summary>Foto de tabuleiro físico (IA, opcional)</summary>
+    <p>Prints de app são lidos pelo próprio Chesszebu. Para fotos de tabuleiro de verdade, ele pode usar a IA do Claude (Anthropic). Crie uma chave no Claude Console (platform.claude.com), em API Keys, e cole aqui. Ela fica salva só neste aparelho. Cada leitura custa uns 5 a 15 centavos de dólar.</p>
     <input type="password" id="posChave" class="chave" placeholder="sk-ant-..." autocomplete="off" spellcheck="false" aria-label="Chave da API">
     <div class="chave-botoes">
       <button id="posChaveSalvar" class="botao-secundario">Salvar chave</button>
@@ -544,6 +556,7 @@
 
 <script src="vendor/chess.min.js"></script>
 <script src="app.js"></script>
+<script src="leitor.js"></script>
 <script src="importar.js"></script>
 </body>
 </html>

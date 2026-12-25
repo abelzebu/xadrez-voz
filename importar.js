@@ -86,7 +86,7 @@ $('#pgnArquivo').addEventListener('change', async e => {
 const POS_INICIAL = 'rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR';
 const posicao = {
   casas: {}, vez: 'w', virar: false, ferramenta: 'mao', origem: null,
-  id: 0, linhas: [], sel: 0, prof: 0, fenAnalisada: null, calculando: false, lendo: false,
+  id: 0, linhas: [], sel: 0, prof: 0, fenAnalisada: null, calculando: false, lendo: false, duvidas: [],
 };
 
 function casasDe(placement) {
@@ -160,8 +160,13 @@ function abrirPosicao() {
   posicao.virar = salvo ? salvo.virar : false;
   posicao.origem = null; posicao.fenAnalisada = null; posicao.linhas = [];
   mostrarTela('posicao');
+  posicao.duvidas = [];
   $('#posChave').value = store.get('chaveApi', '') ? '••••••••••••' : '';
-  statusPos('Carregue um print do tabuleiro ou monte a posição tocando nas peças abaixo.');
+  desenharEstadoCalibracao();
+  const pronto = store.get('leitor', null) || store.get('chaveApi', '');
+  $('#posCalBox').open = !pronto;
+  statusPos(pronto ? 'Carregue um print do tabuleiro ou monte a posição tocando nas peças abaixo.'
+    : 'Para ler prints, primeiro ensine o app a reconhecer as peças do seu jogo (lá embaixo). Ou monte a posição na mão.');
   desenharPosicao();
 }
 
@@ -176,7 +181,7 @@ function desenharPosicao() {
   const atual = posicao.fenAnalisada === fen;
   const linha = atual && posicao.linhas[posicao.sel];
   const seta = linha && linha.pv[0] ? { from: linha.pv[0].slice(0, 2), to: linha.pv[0].slice(2, 4) } : null;
-  desenharTabuleiro($('#posTabuleiro'), { pos, virar: posicao.virar, selecionada: posicao.origem, seta });
+  desenharTabuleiro($('#posTabuleiro'), { pos, virar: posicao.virar, selecionada: posicao.origem, seta, marcadas: posicao.duvidas });
 
   const barra = $('#posBarra');
   barra.classList.toggle('virada', posicao.virar);
@@ -203,18 +208,21 @@ $('#posTabuleiro').addEventListener('click', e => {
   const el = e.target.closest('.casa');
   if (!el) return;
   const sq = el.dataset.casa, c = posicao.casas, f = posicao.ferramenta;
+  const conferida = (...sqs) => { posicao.duvidas = posicao.duvidas.filter(s => !sqs.includes(s)); };
   if (f === 'mao') {
     // Mover: toca na peça e depois na casa de destino
     if (posicao.origem) {
       const de = posicao.origem;
       if (de === sq) { posicao.origem = null; desenharPosicao(); return; }
       c[sq] = c[de]; delete c[de];
+      conferida(de, sq);
       return posicaoMudou();
     }
     if (!c[sq]) return;
     posicao.origem = sq;
     return desenharPosicao();
   }
+  conferida(sq);
   if (f === 'x') { if (!c[sq]) return; delete c[sq]; }
   else if (c[sq] === f) delete c[sq];
   else {
@@ -237,8 +245,8 @@ $('#posVez').addEventListener('click', e => {
   posicaoMudou();
 });
 $('#posVirar').addEventListener('click', () => { posicao.virar = !posicao.virar; salvarEditor(); desenharPosicao(); });
-$('#posInicial').addEventListener('click', () => { posicao.casas = casasDe(POS_INICIAL); posicao.vez = 'w'; $('#posLeitura').hidden = true; posicaoMudou(); });
-$('#posLimpar').addEventListener('click', () => { posicao.casas = {}; $('#posLeitura').hidden = true; posicaoMudou(); });
+$('#posInicial').addEventListener('click', () => { posicao.casas = casasDe(POS_INICIAL); posicao.vez = 'w'; posicao.duvidas = []; $('#posLeitura').hidden = true; posicaoMudou(); });
+$('#posLimpar').addEventListener('click', () => { posicao.casas = {}; posicao.duvidas = []; $('#posLeitura').hidden = true; posicaoMudou(); });
 
 // ---------- Posição: análise ----------
 
@@ -416,7 +424,8 @@ async function pedirLeitura(chave, dados) {
   try { return JSON.parse(texto); } catch { throw new Error('A resposta da IA veio num formato inesperado. Tente de novo.'); }
 }
 
-function aplicarLeitura(r) {
+// Resposta da IA → mesmo formato do leitor local
+function leituraDaIA(r) {
   if (!r.encontrou_tabuleiro) throw new Error('Não achei um tabuleiro nessa imagem.');
   const linhas = (r.linhas_tela || []).map(s => String(s).replace(/\s/g, ''));
   if (linhas.length !== 8 || linhas.some(s => s.length !== 8)) throw new Error('A leitura veio incompleta. Tente de novo ou monte a posição na mão.');
@@ -426,22 +435,40 @@ function aplicarLeitura(r) {
     const [f, rank] = r.brancas_embaixo ? [j, 8 - i] : [7 - j, i + 1];
     casas[COLUNAS[f] + rank] = (ch === ch.toUpperCase() ? 'w' : 'b') + ch.toUpperCase();
   }));
-  posicao.casas = casas;
-  posicao.virar = !r.brancas_embaixo;
+  return { casas, brancasEmbaixo: r.brancas_embaixo, vez: r.vez, duvidas: [], observacao: r.observacao };
+}
+
+function aplicarLeitura(r) {
+  posicao.casas = r.casas;
+  posicao.virar = !r.brancasEmbaixo;
+  posicao.duvidas = r.duvidas || [];
   const vezLida = r.vez === 'w' || r.vez === 'b';
   if (vezLida) posicao.vez = r.vez;
   posicao.ferramenta = 'mao';
   posicaoMudou();
 
-  const aviso = $('#posLeitura');
-  aviso.textContent = 'Posição lida da imagem. Confira se as peças batem com o print'
-    + (vezLida ? '' : ' e escolha de quem é a vez (a imagem não mostrava)') + '.'
+  $('#posLeituraTexto').textContent = 'Posição lida do print. Confira se as peças batem com a imagem'
+    + (posicao.duvidas.length ? ', principalmente as casas marcadas em azul' : '')
+    + (vezLida ? '' : ', e escolha de quem é a vez (o print não mostrava)') + '.'
     + (r.observacao ? ' ' + r.observacao : '');
-  aviso.hidden = false;
+  $('#posLeitura').hidden = false;
   const problema = problemaDaPosicao(fenDoEditor());
   if (problema) { statusPos(`${problema} Corrija tocando nas casas e depois toque em Analisar.`, true); return; }
   analisarPosicao();
 }
+
+// Tabuleiro lido de cabeça para baixo: gira as peças e a vista junto, para continuar igual ao print
+const girarCasa = sq => COLUNAS[7 - COLUNAS.indexOf(sq[0])] + (9 - +sq[1]);
+function girarPosicao() {
+  const n = {};
+  for (const [sq, p] of Object.entries(posicao.casas)) n[girarCasa(sq)] = p;
+  posicao.casas = n;
+  posicao.virar = !posicao.virar;
+  posicao.duvidas = posicao.duvidas.map(girarCasa);
+  posicaoMudou();
+  analisarPosicao();
+}
+$('#posGirar').addEventListener('click', girarPosicao);
 
 async function lerImagem(arquivo) {
   const foto = $('#posFoto');
@@ -450,27 +477,68 @@ async function lerImagem(arquivo) {
   foto.src = foto.dataset.url;
   $('#posFotoBox').hidden = false;
 
+  if (posicao.lendo) return;
   const chave = (store.get('chaveApi', '') || '').trim();
-  if (!chave) {
-    $('#posChaveBox').open = true;
-    statusPos('Para ler a imagem sozinho, o app precisa de uma chave da API (veja lá embaixo). Sem ela, monte a posição na mão olhando o print.', true);
+  const calibrado = !!leitorCalibrado();
+  if (!calibrado && !chave) {
+    $('#posCalBox').open = true;
+    $('#posCalBox').scrollIntoView({ behavior: 'smooth', block: 'center' });
+    statusPos('Primeiro ensine o app a reconhecer as peças do seu jogo (veja lá embaixo). É só uma vez.', true);
     return;
   }
-  if (posicao.lendo) return;
-  posicao.lendo = true;
   posicao.id++; posicao.calculando = false;
-  statusPos('Lendo o tabuleiro da imagem… leva uns 20 a 40 segundos.');
+
+  // Primeiro o leitor local (grátis, na hora); a IA só entra se ele não achar o tabuleiro e houver chave
+  let erroLocal = null;
+  if (calibrado) {
+    try {
+      statusPos('Lendo o print…');
+      aplicarLeitura(await lerPrintLocal(arquivo));
+      return;
+    } catch (e) {
+      erroLocal = e;
+      if (!chave) { statusPos((e.message || 'Não consegui ler o print.') + ' Se for foto de tabuleiro físico, monte a posição na mão.', true); return; }
+    }
+  }
+  posicao.lendo = true;
+  statusPos((erroLocal ? 'O leitor do app não achou o tabuleiro; tentando com a IA… ' : 'Lendo o tabuleiro com a IA… ') + 'leva uns 20 a 40 segundos.');
   desenharPosicao();
   try {
     const r = await pedirLeitura(chave, await imagemEmBase64(arquivo));
     posicao.lendo = false;
-    aplicarLeitura(r);
+    aplicarLeitura(leituraDaIA(r));
   } catch (e) {
     posicao.lendo = false;
     statusPos(e.message || 'Não consegui ler a imagem.', true);
     desenharPosicao();
   }
 }
+
+// ---------- Ensinar o leitor (calibração) ----------
+
+function desenharEstadoCalibracao() {
+  const cal = store.get('leitor', null);
+  $('#posCalEstado').textContent = cal
+    ? `✓ Já aprendeu as peças (em ${new Date(cal.quando).toLocaleDateString('pt-BR')}). Se trocar o visual do tabuleiro ou das peças no app, ensine de novo.`
+    : 'Ainda não aprendeu. Faça isso uma vez:';
+}
+
+$('#posCalibrar').addEventListener('click', () => $('#posCalArquivo').click());
+$('#posCalArquivo').addEventListener('change', async e => {
+  const f = e.target.files[0];
+  e.target.value = '';
+  if (!f) return;
+  try {
+    statusPos('Aprendendo as peças…');
+    await calibrarLeitor(f);
+    desenharEstadoCalibracao();
+    statusPos('Pronto, aprendi as peças! Agora carregue o print da posição que você quer analisar.');
+    $('#posCalBox').open = false;
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+  } catch (err) {
+    statusPos(err.message || 'Não consegui aprender com esse print.', true);
+  }
+});
 
 $('#abrirPosicao').addEventListener('click', abrirPosicao);
 $('#posVoltar').addEventListener('click', irParaInicio);
