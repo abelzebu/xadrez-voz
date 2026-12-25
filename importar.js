@@ -116,6 +116,7 @@ const POS_INICIAL = 'rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR';
 const posicao = {
   casas: {}, vez: 'w', virar: false, ferramenta: 'mao', origem: null,
   id: 0, linhas: [], sel: 0, prof: 0, fenAnalisada: null, calculando: false, lendo: false, duvidas: [],
+  historico: [], ep: '-', ultimo: null,
 };
 
 function casasDe(placement) {
@@ -152,7 +153,7 @@ function fenDoEditor() {
   let roque = '';
   if (c.e1 === 'wK') { if (c.h1 === 'wR') roque += 'K'; if (c.a1 === 'wR') roque += 'Q'; }
   if (c.e8 === 'bK') { if (c.h8 === 'bR') roque += 'k'; if (c.a8 === 'bR') roque += 'q'; }
-  return `${placementDe(c)} ${posicao.vez} ${roque || '-'} - 0 1`;
+  return `${placementDe(c)} ${posicao.vez} ${roque || '-'} ${posicao.ep || '-'} 0 1`;
 }
 
 function problemaDaPosicao(fen) {
@@ -188,6 +189,7 @@ function abrirPosicao() {
   posicao.vez = salvo ? salvo.vez : 'w';
   posicao.virar = salvo ? salvo.virar : false;
   posicao.origem = null; posicao.fenAnalisada = null; posicao.linhas = [];
+  posicao.historico = []; posicao.ep = '-'; posicao.ultimo = null;
   mostrarTela('posicao');
   posicao.duvidas = [];
   $('#posChave').value = store.get('chaveApi', '') ? '••••••••••••' : '';
@@ -199,7 +201,7 @@ function abrirPosicao() {
   desenharPosicao();
 }
 
-function desenharPosicao() {
+function desenharPosicao(animarLance = null) {
   const fen = fenDoEditor();
   const c = posicao.casas;
   const valida = !problemaDaPosicao(fen);
@@ -210,7 +212,20 @@ function desenharPosicao() {
   const atual = posicao.fenAnalisada === fen;
   const linha = atual && posicao.linhas[posicao.sel];
   const seta = linha && linha.pv[0] ? { from: linha.pv[0].slice(0, 2), to: linha.pv[0].slice(2, 4) } : null;
-  desenharTabuleiro($('#posTabuleiro'), { pos, virar: posicao.virar, selecionada: posicao.origem, seta, marcadas: posicao.duvidas });
+  // Modo de lances: posição válida + ferramenta de mover → mostra só os destinos legais
+  const jogando = valida && posicao.ferramenta === 'mao';
+  const alvos = jogando && posicao.origem ? pos.moves({ square: posicao.origem, verbose: true }) : [];
+  desenharTabuleiro($('#posTabuleiro'), {
+    pos, virar: posicao.virar, selecionada: posicao.origem, seta, marcadas: posicao.duvidas,
+    alvos, ultimo: posicao.ultimo, animarLance,
+  });
+
+  const h = posicao.historico;
+  $('#posVoltarLance').disabled = !h.length;
+  $('#posJogarMelhor').disabled = !(atual && posicao.linhas[0] && posicao.linhas[0].pv[0]);
+  const lista = $('#posLances');
+  lista.hidden = !h.length;
+  lista.textContent = h.length ? 'Lances a partir do print: ' + h.map(x => sanPt(x.san)).join('  ') : '';
 
   const barra = $('#posBarra');
   barra.classList.toggle('virada', posicao.virar);
@@ -223,23 +238,80 @@ function desenharPosicao() {
   desenharResultadoPos();
 }
 
-function posicaoMudou() {
-  posicao.origem = null;
-  salvarEditor();
-  if (posicao.fenAnalisada && posicao.fenAnalisada !== fenDoEditor()) {
-    posicao.id++; posicao.calculando = false;
-    statusPos('Posição alterada. Toque em Analisar.');
-  }
-  desenharPosicao();
+// Análise contínua: toda mudança de posição recalcula sozinha (com uma pausa curta, para não brigar com toques seguidos)
+let tAnalise = null;
+function analisarDepois() {
+  clearTimeout(tAnalise);
+  tAnalise = setTimeout(() => {
+    const problema = problemaDaPosicao(fenDoEditor());
+    if (problema) { posicao.id++; posicao.calculando = false; statusPos(problema, true); desenharPosicao(); return; }
+    if (posicao.fenAnalisada !== fenDoEditor()) analisarPosicao();
+  }, 250);
 }
+
+// Edição (paleta, vez, girar, leitura): os lances feitos antes deixam de valer
+function posicaoMudou() {
+  posicao.origem = null; posicao.ultimo = null; posicao.ep = '-'; posicao.historico = [];
+  salvarEditor();
+  desenharPosicao();
+  analisarDepois();
+}
+
+function fazerLance(m) {
+  const g = new Chess(fenDoEditor());
+  const feito = g.move({ from: m.from, to: m.to, promotion: m.promotion || undefined });
+  if (!feito) return;
+  posicao.historico.push({ casas: { ...posicao.casas }, vez: posicao.vez, ep: posicao.ep, duvidas: posicao.duvidas, ultimo: posicao.ultimo, san: feito.san });
+  const [pl, vez, , ep] = g.fen().split(' ');
+  Object.assign(posicao, { casas: casasDe(pl), vez, ep, origem: null, ultimo: feito });
+  posicao.duvidas = posicao.duvidas.filter(s => s !== feito.from && s !== feito.to);
+  salvarEditor();
+  tocarLance(feito);
+  desenharPosicao(feito);
+  analisarDepois();
+}
+
+function voltarLance() {
+  const h = posicao.historico.pop();
+  if (!h) return;
+  Object.assign(posicao, { casas: h.casas, vez: h.vez, ep: h.ep, duvidas: h.duvidas, ultimo: h.ultimo, origem: null });
+  salvarEditor();
+  desenharPosicao();
+  analisarDepois();
+}
+
+function jogarMelhor() {
+  const fen = fenDoEditor();
+  const l = posicao.fenAnalisada === fen && posicao.linhas[0];
+  if (!l || !l.pv[0]) return;
+  const uci = l.pv[0];
+  fazerLance({ from: uci.slice(0, 2), to: uci.slice(2, 4), promotion: uci[4] });
+}
+
+$('#posVoltarLance').addEventListener('click', voltarLance);
+$('#posJogarMelhor').addEventListener('click', jogarMelhor);
 
 $('#posTabuleiro').addEventListener('click', e => {
   const el = e.target.closest('.casa');
   if (!el) return;
   const sq = el.dataset.casa, c = posicao.casas, f = posicao.ferramenta;
   const conferida = (...sqs) => { posicao.duvidas = posicao.duvidas.filter(s => !sqs.includes(s)); };
+  if (f === 'mao' && !problemaDaPosicao(fenDoEditor())) {
+    // Posição válida: só lances legais, e a vez troca sozinha
+    const g = new Chess(fenDoEditor());
+    if (posicao.origem) {
+      const lance = g.moves({ square: posicao.origem, verbose: true }).find(m => m.to === sq && (!m.promotion || m.promotion === 'q'));
+      if (lance) return fazerLance(lance);
+    }
+    const p = g.get(sq);
+    if (p && p.color !== g.turn() && !posicao.origem) {
+      statusPos(`É a vez das ${g.turn() === 'w' ? 'brancas' : 'pretas'}. Se estiver errado, troque em "Vez das…" logo abaixo do tabuleiro.`);
+    }
+    posicao.origem = p && p.color === g.turn() && sq !== posicao.origem ? sq : null;
+    return desenharPosicao();
+  }
   if (f === 'mao') {
-    // Mover: toca na peça e depois na casa de destino
+    // Posição ainda incompleta: mover livre, para montar
     if (posicao.origem) {
       const de = posicao.origem;
       if (de === sq) { posicao.origem = null; desenharPosicao(); return; }
@@ -345,7 +417,7 @@ async function analisarPosicao() {
   }
   motor.iniciar();
   if (!motor.worker) { statusPos('Não consegui iniciar o motor de xadrez.', true); return; }
-  motor.parar();
+  motor.cancelar('linhas');
   posicao.calculando = true;
   statusPos('Calculando…');
   desenharPosicao();
@@ -360,7 +432,7 @@ async function analisarPosicao() {
   if (r && r.linhas.length) {
     posicao.linhas = r.linhas;
     posicao.prof = Math.max(posicao.prof, ...r.linhas.map(l => l.prof));
-    statusPos('Pronto. Toque numa linha para ver o lance no tabuleiro.');
+    statusPos('Pronto. Jogue os lances no tabuleiro que eu recalculo a cada um.');
   } else statusPos('O motor não respondeu. Toque em Analisar de novo.', true);
   desenharPosicao();
 }

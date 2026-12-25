@@ -97,7 +97,12 @@ const motor = {
         const atual = this.fila[0];
         if (!atual) return;
         if (linha.startsWith('info') && atual.info) atual.info(linha);
-        else if (linha.startsWith('bestmove')) { this.fila.shift(); atual.fim(linha.split(' ')[1]); }
+        else if (linha.startsWith('bestmove')) {
+          this.fila.shift();
+          atual.fim(linha.split(' ')[1]);
+          // Só agora a próxima busca começa: este Stockfish atende um pedido por vez, e mandar antes mistura as respostas
+          if (this.fila[0]) this.fila[0].cmds.forEach(c => this.enviar(c));
+        }
       };
       this.worker.onerror = () => { this.worker = null; this.fila.splice(0).forEach(x => x.fim(null)); };
       this.enviar('uci');
@@ -107,10 +112,21 @@ const motor = {
   },
   enviar(cmd) { if (this.worker) this.worker.postMessage(cmd); },
   // Cada "go" gera exatamente um bestmove, então a fila sempre fica alinhada
-  pedir(cmds, info, limite) {
+  pedir(cmds, info, limite, marca = null) {
     if (!this.worker) return Promise.resolve(null);
-    const resposta = new Promise(res => { this.fila.push({ fim: res, info }); cmds.forEach(c => this.enviar(c)); });
+    const resposta = new Promise(res => {
+      this.fila.push({ fim: res, info, cmds, marca });
+      if (this.fila.length === 1) cmds.forEach(c => this.enviar(c));
+    });
     return Promise.race([resposta, sleep(limite).then(() => null)]);
+  },
+  // Descarta pedidos com essa marca que ainda não começaram e para o que está rodando, se for dela
+  cancelar(marca) {
+    const [atual, ...resto] = this.fila;
+    const ficam = resto.filter(x => x.marca !== marca);
+    resto.filter(x => x.marca === marca).forEach(x => x.fim(null));
+    this.fila = atual ? [atual, ...ficam] : ficam;
+    if (atual && atual.marca === marca) { atual.info = null; this.enviar('stop'); }
   },
   buscar(fen, { skill, depth, time }) {
     return this.pedir([
@@ -147,7 +163,7 @@ const motor = {
     return this.pedir([
       'setoption name Skill Level value 20', `setoption name MultiPV value ${multipv}`,
       'position fen ' + fen, `go depth ${depth} movetime ${time}`,
-    ], info, time + 15000).then(best => ({ best, linhas: linhas.filter(Boolean) }));
+    ], info, time + 15000, 'linhas').then(best => ({ best, linhas: linhas.filter(Boolean) }));
   },
   parar() { this.enviar('stop'); },
   novoJogo() { this.enviar('ucinewgame'); this.enviar('isready'); },

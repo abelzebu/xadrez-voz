@@ -241,6 +241,9 @@
   #posStatus.erro { color: #f3c2b8; }
   #posLeitura { background: var(--painel-2); border-radius: 10px; padding: 10px 12px; font-size: .88rem; margin: 0; display: grid; gap: 8px; }
   #posGirar { padding: 9px; font-size: .85rem; }
+  #posVoltarLance, #posJogarMelhor { padding: 11px 6px; font-size: .92rem; }
+  #posVoltarLance:disabled, #posJogarMelhor:disabled { opacity: .4; cursor: default; }
+  #posLances { margin: 0; color: var(--suave); font-size: .88rem; font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
   .pos-botoes { display: grid; gap: 8px; }
   .linhas-pos { list-style: none; margin: 10px 0 0; padding: 0; display: grid; gap: 6px; }
   .linhas-pos button { width: 100%; display: flex; gap: 10px; align-items: flex-start; text-align: left; border: 1px solid transparent; background: var(--painel-2); border-radius: 10px; padding: 9px 10px; cursor: pointer; }
@@ -475,6 +478,12 @@
     <div id="posTabuleiro" class="tabuleiro" aria-label="Tabuleiro da posição"></div>
   </div>
 
+  <div class="chave-botoes" style="margin:0">
+    <button id="posVoltarLance" class="botao-secundario" disabled>↶ Voltar lance</button>
+    <button id="posJogarMelhor" class="botao-secundario" disabled>Jogar o melhor lance</button>
+  </div>
+  <p id="posLances" hidden></p>
+
   <section class="bloco" id="posResultado" hidden aria-live="polite">
     <div class="comentario" style="padding:0;min-height:0">
       <div class="comentario-texto"><b id="posVeredito"></b></div>
@@ -493,7 +502,7 @@
   </div>
 
   <div class="paleta" id="posPaleta" aria-label="Peças para montar a posição">
-    <button data-f="mao" aria-label="Mover peça" title="Mover: toque na peça e depois no destino"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M5 9l-3 3 3 3M9 5l3-3 3 3M15 19l-3 3-3-3M19 9l3 3-3 3M2 12h20M12 2v20"/></svg></button>
+    <button data-f="mao" aria-label="Jogar ou mover peça" title="Jogar: toque na peça e depois no destino"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M5 9l-3 3 3 3M9 5l3-3 3 3M15 19l-3 3-3-3M19 9l3 3-3 3M2 12h20M12 2v20"/></svg></button>
     <button data-f="wK"><img src="pieces/wK.svg" alt="Rei branco"></button>
     <button data-f="wQ"><img src="pieces/wQ.svg" alt="Rainha branca"></button>
     <button data-f="wR"><img src="pieces/wR.svg" alt="Torre branca"></button>
@@ -555,8 +564,8 @@
 </div>
 
 <script src="vendor/chess.min.js"></script>
-<script src="app.js"></script>
-<script src="leitor.js"></script>
-<script src="importar.js"></script>
+<script src="app.js?v=20261225b"></script>
+<script src="leitor.js?v=20261225b"></script>
+<script src="importar.js?v=20261225b"></script>
 </body>
 </html>
