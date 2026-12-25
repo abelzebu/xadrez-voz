@@ -218,6 +218,41 @@
   .barra-fim-botoes .botao-principal { grid-column: 1 / -1; padding: 14px; font-size: 1.05rem; }
   .barra-fim-botoes .botao-secundario { padding: 12px 8px; }
 
+  /* Revisar jogos de fora: PGN e posição */
+  #pgn, #posicao { gap: 12px; }
+  .revisar { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+  .revisar button { padding: 14px 8px; }
+  .revisar small { display: block; color: var(--suave); font-weight: 400; font-size: .78rem; margin-top: 3px; }
+  textarea {
+    width: 100%; min-height: 9em; resize: vertical; background: var(--painel-2); color: var(--texto);
+    border: 1px solid var(--linha); border-radius: 10px; padding: 10px 12px; font: .85rem/1.4 ui-monospace, Consolas, monospace;
+  }
+  .ajuda { color: var(--suave); font-size: .88rem; margin: 8px 0 0; }
+  .segmentos.dois { grid-template-columns: 1fr 1fr; }
+  .paleta { display: grid; grid-template-columns: repeat(7, 1fr); gap: 4px; }
+  .paleta button { aspect-ratio: 1; border: 2px solid transparent; border-radius: 8px; background: var(--painel); padding: 2px; cursor: pointer; display: grid; place-items: center; }
+  .paleta button img { width: 100%; height: 100%; }
+  .paleta button svg { width: 60%; height: 60%; }
+  .paleta button[aria-pressed="true"] { border-color: var(--acento); background: #2e1a3a; }
+  .pos-controles { display: flex; gap: 6px; align-items: center; }
+  .pos-controles .segmentos { flex: 1; }
+  .pos-controles .icone svg { width: 20px; height: 20px; }
+  #posStatus { color: var(--suave); font-size: .92rem; min-height: 1.4em; margin: 0; }
+  #posStatus.erro { color: #f3c2b8; }
+  #posLeitura { background: var(--painel-2); border-radius: 10px; padding: 10px 12px; font-size: .88rem; margin: 0; }
+  .pos-botoes { display: grid; gap: 8px; }
+  .linhas-pos { list-style: none; margin: 10px 0 0; padding: 0; display: grid; gap: 6px; }
+  .linhas-pos button { width: 100%; display: flex; gap: 10px; align-items: flex-start; text-align: left; border: 1px solid transparent; background: var(--painel-2); border-radius: 10px; padding: 9px 10px; cursor: pointer; }
+  .linhas-pos button[aria-pressed="true"] { border-color: var(--acento); }
+  .linha-texto { font-size: .88rem; line-height: 1.4; font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
+  #posMelhor { margin: 8px 0 0; font-weight: 600; }
+  #posProf { color: var(--suave); font-size: .78rem; margin: 8px 0 0; }
+  #posFoto { width: 100%; border-radius: 10px; display: block; margin-top: 10px; }
+  details.bloco summary { cursor: pointer; font-weight: 700; }
+  details.bloco p { color: var(--suave); font-size: .88rem; }
+  .chave { width: 100%; background: var(--painel-2); color: var(--texto); border: 1px solid var(--linha); border-radius: 10px; padding: 10px 12px; font: inherit; }
+  .chave-botoes { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin-top: 8px; }
+
   :focus-visible { outline: 3px solid var(--acento); outline-offset: 2px; }
   @media (prefers-reduced-motion: reduce) { #mic[aria-pressed="true"]::after { animation: none; } }
 </style>
@@ -234,6 +269,14 @@
 
   <button id="continuar" class="botao-secundario" hidden></button>
   <button id="analisarUltima" class="botao-secundario" hidden>Analisar a última partida</button>
+
+  <section class="bloco" aria-labelledby="tRevisar">
+    <h2 id="tRevisar">Revisar jogos de outro app</h2>
+    <div class="revisar">
+      <button id="abrirPgn" class="botao-secundario">Partida inteira<small>colando o PGN</small></button>
+      <button id="abrirPosicao" class="botao-secundario">Uma posição<small>por print ou foto</small></button>
+    </div>
+  </section>
 
   <section class="bloco" aria-labelledby="tNivel">
     <h2 id="tNivel">Nível do adversário</h2>
@@ -380,6 +423,112 @@
   </section>
 </main>
 
+<main id="pgn" class="tela" hidden>
+  <div class="topo">
+    <button class="icone" id="pgnVoltar" aria-label="Voltar ao início">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M15 18l-6-6 6-6"/></svg>
+    </button>
+    <div class="oponente"><b>Revisar partida</b><span>Lance a lance, como no revisor do chess.com</span></div>
+  </div>
+
+  <section class="bloco">
+    <h2><label for="pgnTexto">Cole o PGN da partida</label></h2>
+    <textarea id="pgnTexto" spellcheck="false" autocomplete="off" placeholder="[White &quot;Você&quot;]&#10;[Black &quot;Amigo&quot;]&#10;&#10;1. e4 e5 2. Nf3 Nc6 3. Bb5 a6 ..."></textarea>
+    <p class="ajuda">No app em que vocês jogaram, abra a partida e procure <b>Compartilhar</b> ou <b>Exportar</b> → <b>PGN</b> → copiar. No chess.com fica no ícone de compartilhar da partida, e no Lichess no menu da partida.</p>
+    <button id="pgnArquivoBotao" class="botao-secundario" style="width:100%;margin-top:10px">Abrir arquivo .pgn</button>
+    <input type="file" id="pgnArquivo" accept=".pgn,.txt,text/plain,application/x-chess-pgn" hidden>
+  </section>
+
+  <section class="bloco">
+    <h2>Você jogou de</h2>
+    <div class="segmentos dois" id="pgnCor">
+      <button data-cor="w"><img src="pieces/wK.svg" alt="">Brancas</button>
+      <button data-cor="b"><img src="pieces/bK.svg" alt="">Pretas</button>
+    </div>
+  </section>
+
+  <div id="pgnErro" class="aviso" hidden></div>
+  <button id="pgnAnalisar" class="botao-principal">Analisar partida</button>
+</main>
+
+<main id="posicao" class="tela" hidden>
+  <div class="topo">
+    <button class="icone" id="posVoltar" aria-label="Voltar ao início">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M15 18l-6-6 6-6"/></svg>
+    </button>
+    <div class="oponente"><b>Analisar posição</b><span>Quem está melhor e qual o melhor lance</span></div>
+  </div>
+
+  <div class="pos-botoes">
+    <button id="posLer" class="botao-principal">Carregar print ou foto</button>
+    <input type="file" id="posArquivo" accept="image/*" hidden>
+  </div>
+  <p id="posStatus" aria-live="polite"></p>
+  <p id="posLeitura" hidden></p>
+
+  <div class="tab-wrap">
+    <div class="barra-aval" id="posBarra"><div></div></div>
+    <div id="posTabuleiro" class="tabuleiro" aria-label="Tabuleiro da posição"></div>
+  </div>
+
+  <section class="bloco" id="posResultado" hidden aria-live="polite">
+    <div class="comentario" style="padding:0;min-height:0">
+      <div class="comentario-texto"><b id="posVeredito"></b></div>
+      <span class="aval-num" id="posAval"></span>
+    </div>
+    <p id="posMelhor"></p>
+    <ol class="linhas-pos" id="posLinhas" aria-label="Melhores lances"></ol>
+    <p id="posProf"></p>
+  </section>
+
+  <div class="pos-controles">
+    <div class="segmentos dois" id="posVez" aria-label="De quem é a vez">
+      <button data-vez="w"><img src="pieces/wK.svg" alt="">Vez das brancas</button>
+      <button data-vez="b"><img src="pieces/bK.svg" alt="">Vez das pretas</button>
+    </div>
+  </div>
+
+  <div class="paleta" id="posPaleta" aria-label="Peças para montar a posição">
+    <button data-f="mao" aria-label="Mover peça" title="Mover: toque na peça e depois no destino"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M5 9l-3 3 3 3M9 5l3-3 3 3M15 19l-3 3-3-3M19 9l3 3-3 3M2 12h20M12 2v20"/></svg></button>
+    <button data-f="wK"><img src="pieces/wK.svg" alt="Rei branco"></button>
+    <button data-f="wQ"><img src="pieces/wQ.svg" alt="Rainha branca"></button>
+    <button data-f="wR"><img src="pieces/wR.svg" alt="Torre branca"></button>
+    <button data-f="wB"><img src="pieces/wB.svg" alt="Bispo branco"></button>
+    <button data-f="wN"><img src="pieces/wN.svg" alt="Cavalo branco"></button>
+    <button data-f="wP"><img src="pieces/wP.svg" alt="Peão branco"></button>
+    <button data-f="x" aria-label="Apagar peça" title="Apagar: toque na casa"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M20 20H8l-5-5 10-10 8 8-6 6M6.5 11.5l6 6"/></svg></button>
+    <button data-f="bK"><img src="pieces/bK.svg" alt="Rei preto"></button>
+    <button data-f="bQ"><img src="pieces/bQ.svg" alt="Rainha preta"></button>
+    <button data-f="bR"><img src="pieces/bR.svg" alt="Torre preta"></button>
+    <button data-f="bB"><img src="pieces/bB.svg" alt="Bispo preto"></button>
+    <button data-f="bN"><img src="pieces/bN.svg" alt="Cavalo preto"></button>
+    <button data-f="bP"><img src="pieces/bP.svg" alt="Peão preto"></button>
+  </div>
+
+  <div class="chave-botoes" style="grid-template-columns:repeat(3,1fr);margin:0">
+    <button id="posVirar" class="botao-secundario">Virar</button>
+    <button id="posInicial" class="botao-secundario">Inicial</button>
+    <button id="posLimpar" class="botao-secundario">Limpar</button>
+  </div>
+
+  <button id="posAnalisar" class="botao-principal">Analisar</button>
+
+  <details class="bloco" id="posFotoBox" hidden>
+    <summary>Imagem carregada</summary>
+    <img id="posFoto" alt="Imagem carregada do tabuleiro">
+  </details>
+
+  <details class="bloco" id="posChaveBox">
+    <summary>Leitura automática da imagem</summary>
+    <p>Para reconhecer as peças sozinho, o app usa a IA do Claude (Anthropic). Crie uma chave no Claude Console (platform.claude.com), em API Keys, e cole aqui. Ela fica salva só neste aparelho. Cada leitura custa uns 5 a 15 centavos de dólar.</p>
+    <input type="password" id="posChave" class="chave" placeholder="sk-ant-..." autocomplete="off" spellcheck="false" aria-label="Chave da API">
+    <div class="chave-botoes">
+      <button id="posChaveSalvar" class="botao-secundario">Salvar chave</button>
+      <button id="posChaveApagar" class="botao-secundario">Apagar</button>
+    </div>
+  </details>
+</main>
+
 <div id="modal" class="modal-fundo" hidden>
   <div class="modal" role="dialog" aria-modal="true" aria-labelledby="modalTitulo">
     <button class="modal-fechar" id="modalFechar" aria-label="Fechar e ver o tabuleiro" hidden>
@@ -395,5 +544,6 @@
 
 <script src="vendor/chess.min.js"></script>
 <script src="app.js"></script>
+<script src="importar.js"></script>
 </body>
 </html>

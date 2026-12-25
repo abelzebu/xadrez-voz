@@ -131,6 +131,24 @@ const motor = {
     if (!best || best === '(none)') return null;
     return { best, linhas: linhas.filter(Boolean) };
   },
+  // Várias linhas com a sequência inteira (pv), avaliação do ponto de vista das brancas.
+  // aoAtualizar recebe as linhas a cada profundidade completa, para a tela ir melhorando enquanto calcula
+  analisarLinhas(fen, { multipv = 3, depth = 22, time = 6000 } = {}, aoAtualizar = null) {
+    const sinal = fen.split(' ')[1] === 'w' ? 1 : -1;
+    const linhas = [];
+    const info = l => {
+      if (/ (lower|upper)bound/.test(l)) return;
+      const m = l.match(/ depth (\d+) .*?multipv (\d+) .*?score (cp|mate) (-?\d+).*? pv (.+)$/);
+      if (!m) return;
+      const n = +m[2];
+      linhas[n - 1] = { tipo: m[3], valor: +m[4] * sinal, pv: m[5].trim().split(/\s+/), prof: +m[1] };
+      if (aoAtualizar && n === multipv) aoAtualizar(linhas.filter(Boolean), +m[1]);
+    };
+    return this.pedir([
+      'setoption name Skill Level value 20', `setoption name MultiPV value ${multipv}`,
+      'position fen ' + fen, `go depth ${depth} movetime ${time}`,
+    ], info, time + 15000).then(best => ({ best, linhas: linhas.filter(Boolean) }));
+  },
   parar() { this.enviar('stop'); },
   novoJogo() { this.enviar('ucinewgame'); this.enviar('isready'); },
 };
@@ -685,6 +703,7 @@ async function comecar(continuar) {
 
 function irParaInicio() {
   emJogo = false; buscaId++; pensando = false; analise.id++;
+  if (typeof posicao !== 'undefined') posicao.id++;
   if (motor.worker) motor.parar();
   ouvinte.parar(); fala.calar();
   liberarTela();
@@ -693,7 +712,7 @@ function irParaInicio() {
 }
 
 function mostrarTela(qual) {
-  for (const id of ['inicio', 'jogo', 'analise']) $('#' + id).hidden = id !== qual;
+  for (const id of ['inicio', 'jogo', 'analise', 'pgn', 'posicao']) $('#' + id).hidden = id !== qual;
   window.scrollTo(0, 0);
 }
 
@@ -932,16 +951,20 @@ async function abrirAnalise(partida) {
   if (!partida || !partida.sans || !partida.sans.length) return;
   emJogo = false; buscaId++; ouvinte.parar(); fala.calar(); liberarTela();
   const id = ++analise.id;
-  const g = new Chess();
+  // Partida importada (PGN) pode começar de uma posição montada
+  const g = new Chess(partida.fen || undefined);
   const posicoes = [g.fen()];
   const lances = [];
   for (const san of partida.sans) { const m = g.move(san); if (!m) break; lances.push(m); posicoes.push(g.fen()); }
-  Object.assign(analise, { lances, posicoes, avals: [], classes: [], indice: lances.length, cor: partida.cor, elo: partida.elo, pronta: false });
+  Object.assign(analise, {
+    lances, posicoes, avals: [], classes: [], indice: lances.length, cor: partida.cor, elo: partida.elo, pronta: false,
+    importada: !!partida.importada, nomeOutro: partida.nomeOutro || `Computador ${partida.elo}`,
+  });
 
   mostrarTela('analise');
   const res = partida.r ? { v: 'Vitória', e: 'Empate', d: 'Derrota' }[partida.r] + ' ' + (MOTIVO[partida.motivo] || '') : '';
-  $('#anInfo').textContent = `Contra o ${partida.elo}${res ? ' · ' + res : ''}`;
-  $('#precPcNome').textContent = `Computador ${partida.elo}`;
+  $('#anInfo').textContent = partida.info || `Contra o ${partida.elo}${res ? ' · ' + res : ''}`;
+  $('#precPcNome').textContent = analise.nomeOutro;
   $('#anProgresso').hidden = false; $('#anPrecisao').hidden = true;
   desenharAnalise();
   motor.iniciar();
@@ -962,7 +985,7 @@ async function abrirAnalise(partida) {
   $('#precVoce').textContent = minha == null ? '–' : minha.toFixed(1).replace('.', ',');
   $('#precPc').textContent = dele == null ? '–' : dele.toFixed(1).replace('.', ',');
   desenharAnalise();
-  if (minha != null) fala.dizer(F(`Análise pronta. Sua precisão foi de ${Math.round(minha)} por cento.`, ['analise_pronta']));
+  if (minha != null && !analise.importada) fala.dizer(F(`Análise pronta. Sua precisão foi de ${Math.round(minha)} por cento.`, ['analise_pronta']));
 }
 
 function textoNota(nota) {
@@ -983,7 +1006,8 @@ function comentarioAtual() {
   const quem = m.color === analise.cor ? 'Você' : 'Computador';
   if (!c) return { titulo: `${sanPt(m.san)}`, detalhe: 'Ainda analisando este lance…' };
   const info = CLASSES[c.k];
-  let detalhe = (quem === 'Você' ? 'Seu lance.' : 'Lance do computador.') + (DETALHE[c.k] ? ' ' + DETALHE[c.k] : '');
+  const deQuem = quem === 'Você' ? 'Seu lance.' : analise.importada ? `Lance de ${analise.nomeOutro}.` : 'Lance do computador.';
+  let detalhe = deQuem + (DETALHE[c.k] ? ' ' + DETALHE[c.k] : '');
   const a = analise.avals[k - 1];
   const naoFoiMelhor = a && a.melhor && a.melhor !== m.from + m.to + (m.promotion || '');
   let melhor = null;
@@ -1070,7 +1094,8 @@ function desenharResumo() {
   const conta = { w: {}, b: {} };
   classes.forEach((c, i) => { if (c) conta[lances[i].color][c.k] = (conta[lances[i].color][c.k] || 0) + 1; });
   const outra = cor === 'w' ? 'b' : 'w';
-  let html = '<tr><td>Você</td><td></td><td>PC</td></tr>';
+  const outroCurto = analise.importada ? esc(analise.nomeOutro.slice(0, 6)) : 'PC';
+  let html = `<tr><td>Você</td><td></td><td>${outroCurto}</td></tr>`;
   for (const [k, info] of Object.entries(CLASSES)) {
     const a = conta[cor][k] || 0, b = conta[outra][k] || 0;
     const atual = analise.classes[analise.indice - 1];

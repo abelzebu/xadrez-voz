@@ -1,0 +1,495 @@
+'use strict';
+// Revisar jogos de fora do app: PGN colado (partida inteira, usa a mesma análise das partidas daqui)
+// e print/foto de uma posição (a IA lê o tabuleiro, você confere no editor, o Stockfish analisa)
+
+// ---------- PGN ----------
+
+function lerPgn(texto) {
+  const tags = {};
+  let t = String(texto || '').replace(/\r/g, '').replace(/^\uFEFF/, '');
+  t = t.replace(/^\s*\[(\w+)\s+"((?:[^"\\]|\\.)*)"\]\s*$/gm, (_, k, v) => { tags[k] = v; return ''; });
+  // Comentários ({[%clk ...]} do chess.com, por exemplo), variantes entre parênteses e números de lance
+  t = t.replace(/\{[^}]*\}/g, ' ').replace(/;[^\n]*/g, ' ');
+  for (let antes = ''; antes !== t;) { antes = t; t = t.replace(/\([^()]*\)/g, ' '); }
+  t = t.replace(/\$\d+/g, ' ').replace(/\d+\.+/g, ' ');
+  const tokens = t.split(/\s+/).filter(x => x && !/^(1-0|0-1|1\/2-1\/2|½-½|\*)$/.test(x));
+  if (!tokens.length) return { erro: 'Não encontrei nenhum lance. Cole o PGN completo da partida.' };
+
+  let fen;
+  if (tags.FEN) {
+    if (!new Chess().validate_fen(tags.FEN).valid) return { erro: 'A posição inicial (FEN) desse PGN é inválida.' };
+    fen = tags.FEN;
+  }
+  const g = new Chess(fen);
+  for (const original of tokens) {
+    const tok = original.replace(/[!?]+$/, '').replace(/^0-0-0/, 'O-O-O').replace(/^0-0/, 'O-O');
+    if (!tok || /^e\.?p\.?$/i.test(tok)) continue;
+    if (!g.move(tok, { sloppy: true })) {
+      const n = g.history().length;
+      return { erro: `Não entendi o lance ${Math.floor(n / 2) + 1}${n % 2 ? '…' : '.'} ${original}. Confira se o PGN foi copiado inteiro.` };
+    }
+  }
+  if (!g.history().length) return { erro: 'Não encontrei nenhum lance. Cole o PGN completo da partida.' };
+  return { sans: g.history(), fen, tags };
+}
+
+const nomeTag = v => (v && v !== '?' ? v : '');
+
+function abrirPgn() {
+  mostrarTela('pgn');
+  $('#pgnTexto').value = store.get('pgnTexto', '');
+  $('#pgnErro').hidden = true;
+  desenharCorPgn();
+}
+
+function desenharCorPgn() {
+  const cor = config.pgnCor || 'w';
+  document.querySelectorAll('#pgnCor button').forEach(b => b.setAttribute('aria-pressed', String(b.dataset.cor === cor)));
+}
+
+function analisarPgn() {
+  const texto = $('#pgnTexto').value;
+  store.set('pgnTexto', texto);
+  const r = lerPgn(texto);
+  const erro = $('#pgnErro');
+  if (r.erro) { erro.textContent = r.erro; erro.hidden = false; return; }
+  erro.hidden = true;
+  const cor = config.pgnCor || 'w';
+  const brancas = nomeTag(r.tags.White), pretas = nomeTag(r.tags.Black);
+  const nomeOutro = (cor === 'w' ? pretas : brancas) || 'Adversário';
+  const res = r.tags.Result && r.tags.Result !== '*' ? ' · ' + r.tags.Result.replace('1/2-1/2', '½-½') : '';
+  abrirAnalise({
+    sans: r.sans, fen: r.fen, cor, importada: true, nomeOutro,
+    info: `${brancas || 'Brancas'} × ${pretas || 'Pretas'}${res}`,
+  });
+}
+
+$('#abrirPgn').addEventListener('click', abrirPgn);
+$('#pgnVoltar').addEventListener('click', irParaInicio);
+$('#pgnAnalisar').addEventListener('click', analisarPgn);
+$('#pgnCor').addEventListener('click', e => {
+  const b = e.target.closest('button');
+  if (!b) return;
+  config.pgnCor = b.dataset.cor; salvarConfig(); desenharCorPgn();
+});
+$('#pgnArquivoBotao').addEventListener('click', () => $('#pgnArquivo').click());
+$('#pgnArquivo').addEventListener('change', async e => {
+  const f = e.target.files[0];
+  e.target.value = '';
+  if (!f) return;
+  $('#pgnTexto').value = await f.text();
+  analisarPgn();
+});
+
+// ---------- Posição: editor ----------
+
+const POS_INICIAL = 'rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR';
+const posicao = {
+  casas: {}, vez: 'w', virar: false, ferramenta: 'mao', origem: null,
+  id: 0, linhas: [], sel: 0, prof: 0, fenAnalisada: null, calculando: false, lendo: false,
+};
+
+function casasDe(placement) {
+  const casas = {};
+  placement.split('/').forEach((linha, i) => {
+    let f = 0;
+    for (const ch of linha) {
+      if (/\d/.test(ch)) { f += +ch; continue; }
+      if (f < 8) casas[COLUNAS[f] + (8 - i)] = (ch === ch.toUpperCase() ? 'w' : 'b') + ch.toUpperCase();
+      f++;
+    }
+  });
+  return casas;
+}
+
+function placementDe(casas) {
+  const linhas = [];
+  for (let r = 8; r >= 1; r--) {
+    let s = '', vazio = 0;
+    for (const f of COLUNAS) {
+      const p = casas[f + r];
+      if (!p) { vazio++; continue; }
+      if (vazio) { s += vazio; vazio = 0; }
+      s += p[0] === 'w' ? p[1] : p[1].toLowerCase();
+    }
+    linhas.push(s + (vazio || ''));
+  }
+  return linhas.join('/');
+}
+
+// Roque: vale se rei e torre estão nas casas de origem (não dá para saber se já se mexeram)
+function fenDoEditor() {
+  const c = posicao.casas;
+  let roque = '';
+  if (c.e1 === 'wK') { if (c.h1 === 'wR') roque += 'K'; if (c.a1 === 'wR') roque += 'Q'; }
+  if (c.e8 === 'bK') { if (c.h8 === 'bR') roque += 'k'; if (c.a8 === 'bR') roque += 'q'; }
+  return `${placementDe(c)} ${posicao.vez} ${roque || '-'} - 0 1`;
+}
+
+function problemaDaPosicao(fen) {
+  const pecas = Object.entries(posicao.casas);
+  for (const [p, nome] of [['wK', 'branco'], ['bK', 'preto']]) {
+    const n = pecas.filter(([, x]) => x === p).length;
+    if (!n) return `Falta o rei ${nome}.`;
+    if (n > 1) return `Tem mais de um rei ${nome}.`;
+  }
+  if (pecas.some(([sq, p]) => p[1] === 'P' && (sq[1] === '1' || sq[1] === '8'))) return 'Tem peão na primeira ou na última fileira.';
+  const v = new Chess().validate_fen(fen);
+  if (!v.valid) return 'Posição inválida: ' + v.error;
+  const outra = fen.replace(/ [wb] /, posicao.vez === 'w' ? ' b ' : ' w ');
+  if (new Chess(outra).in_check()) {
+    return `O rei ${posicao.vez === 'w' ? 'preto' : 'branco'} está em xeque, então não pode ser a vez das ${posicao.vez === 'w' ? 'brancas' : 'pretas'}. Confira de quem é a vez.`;
+  }
+  return null;
+}
+
+function salvarEditor() {
+  store.set('posEditor', { pl: placementDe(posicao.casas), vez: posicao.vez, virar: posicao.virar });
+}
+
+function statusPos(msg, erro = false) {
+  const el = $('#posStatus');
+  el.textContent = msg;
+  el.classList.toggle('erro', erro);
+}
+
+function abrirPosicao() {
+  const salvo = store.get('posEditor', null);
+  posicao.casas = casasDe(salvo ? salvo.pl : POS_INICIAL);
+  posicao.vez = salvo ? salvo.vez : 'w';
+  posicao.virar = salvo ? salvo.virar : false;
+  posicao.origem = null; posicao.fenAnalisada = null; posicao.linhas = [];
+  mostrarTela('posicao');
+  $('#posChave').value = store.get('chaveApi', '') ? '••••••••••••' : '';
+  statusPos('Carregue um print do tabuleiro ou monte a posição tocando nas peças abaixo.');
+  desenharPosicao();
+}
+
+function desenharPosicao() {
+  const fen = fenDoEditor();
+  const c = posicao.casas;
+  const valida = !problemaDaPosicao(fen);
+  const pos = valida ? new Chess(fen) : {
+    get: sq => (c[sq] ? { color: c[sq][0], type: c[sq][1].toLowerCase() } : null),
+    in_check: () => false, turn: () => posicao.vez,
+  };
+  const atual = posicao.fenAnalisada === fen;
+  const linha = atual && posicao.linhas[posicao.sel];
+  const seta = linha && linha.pv[0] ? { from: linha.pv[0].slice(0, 2), to: linha.pv[0].slice(2, 4) } : null;
+  desenharTabuleiro($('#posTabuleiro'), { pos, virar: posicao.virar, selecionada: posicao.origem, seta });
+
+  const barra = $('#posBarra');
+  barra.classList.toggle('virada', posicao.virar);
+  barra.firstElementChild.style.height = `${atual && posicao.linhas[0] ? chance(posicao.linhas[0]) : 50}%`;
+
+  document.querySelectorAll('#posPaleta button').forEach(b => b.setAttribute('aria-pressed', String(b.dataset.f === posicao.ferramenta)));
+  document.querySelectorAll('#posVez button').forEach(b => b.setAttribute('aria-pressed', String(b.dataset.vez === posicao.vez)));
+  $('#posLer').disabled = posicao.lendo;
+  $('#posLer').textContent = posicao.lendo ? 'Lendo a imagem…' : 'Carregar print ou foto';
+  desenharResultadoPos();
+}
+
+function posicaoMudou() {
+  posicao.origem = null;
+  salvarEditor();
+  if (posicao.fenAnalisada && posicao.fenAnalisada !== fenDoEditor()) {
+    posicao.id++; posicao.calculando = false;
+    statusPos('Posição alterada. Toque em Analisar.');
+  }
+  desenharPosicao();
+}
+
+$('#posTabuleiro').addEventListener('click', e => {
+  const el = e.target.closest('.casa');
+  if (!el) return;
+  const sq = el.dataset.casa, c = posicao.casas, f = posicao.ferramenta;
+  if (f === 'mao') {
+    // Mover: toca na peça e depois na casa de destino
+    if (posicao.origem) {
+      const de = posicao.origem;
+      if (de === sq) { posicao.origem = null; desenharPosicao(); return; }
+      c[sq] = c[de]; delete c[de];
+      return posicaoMudou();
+    }
+    if (!c[sq]) return;
+    posicao.origem = sq;
+    return desenharPosicao();
+  }
+  if (f === 'x') { if (!c[sq]) return; delete c[sq]; }
+  else if (c[sq] === f) delete c[sq];
+  else {
+    if (f[1] === 'K') for (const k of Object.keys(c)) if (c[k] === f) delete c[k];
+    c[sq] = f;
+  }
+  posicaoMudou();
+});
+
+$('#posPaleta').addEventListener('click', e => {
+  const b = e.target.closest('button');
+  if (!b) return;
+  posicao.ferramenta = b.dataset.f; posicao.origem = null;
+  desenharPosicao();
+});
+$('#posVez').addEventListener('click', e => {
+  const b = e.target.closest('button');
+  if (!b || b.dataset.vez === posicao.vez) return;
+  posicao.vez = b.dataset.vez;
+  posicaoMudou();
+});
+$('#posVirar').addEventListener('click', () => { posicao.virar = !posicao.virar; salvarEditor(); desenharPosicao(); });
+$('#posInicial').addEventListener('click', () => { posicao.casas = casasDe(POS_INICIAL); posicao.vez = 'w'; $('#posLeitura').hidden = true; posicaoMudou(); });
+$('#posLimpar').addEventListener('click', () => { posicao.casas = {}; $('#posLeitura').hidden = true; posicaoMudou(); });
+
+// ---------- Posição: análise ----------
+
+function veredito(s) {
+  if (s.tipo === 'mate') return `${s.valor > 0 ? 'Brancas' : 'Pretas'} têm mate em ${Math.abs(s.valor)}`;
+  const a = Math.abs(s.valor), lado = s.valor > 0 ? 'Brancas' : 'Pretas';
+  if (a < 35) return 'Posição equilibrada';
+  if (a < 100) return `${lado} um pouco melhores`;
+  if (a < 250) return `${lado} melhores`;
+  return `${lado} ganhando`;
+}
+
+const jogarUci = (g, uci) => g.move({ from: uci.slice(0, 2), to: uci.slice(2, 4), promotion: uci[4] || undefined });
+
+function textoLinha(fen, pv, max = 10) {
+  const g = new Chess(fen);
+  let num = +fen.split(' ')[5] || 1;
+  const partes = [];
+  for (let i = 0; i < Math.min(max, pv.length); i++) {
+    const vez = g.turn();
+    const m = jogarUci(g, pv[i]);
+    if (!m) break;
+    if (vez === 'w') partes.push(`${num}. ${sanPt(m.san)}`);
+    else { partes.push(i === 0 ? `${num}… ${sanPt(m.san)}` : sanPt(m.san)); num++; }
+  }
+  if (pv.length > max) partes.push('…');
+  return partes.join(' ');
+}
+
+function desenharResultadoPos() {
+  const box = $('#posResultado');
+  const fen = fenDoEditor();
+  if (posicao.fenAnalisada !== fen || !posicao.linhas.length) { box.hidden = true; return; }
+  box.hidden = false;
+  const l1 = posicao.linhas[0];
+  $('#posVeredito').textContent = veredito(l1);
+  $('#posAval').textContent = textoNota(l1);
+  const m = jogarUci(new Chess(fen), l1.pv[0]);
+  $('#posMelhor').textContent = m
+    ? `Melhor lance para as ${posicao.vez === 'w' ? 'brancas' : 'pretas'}: ${sanPt(m.san)} (${textoDoLance(m, casaEscrita).replace(/\. Xeque(-mate!|\.)$/, '')})`
+    : '';
+  $('#posLinhas').innerHTML = posicao.linhas.map((l, i) =>
+    `<li><button data-i="${i}" aria-pressed="${i === posicao.sel}"><span class="aval-num">${textoNota(l)}</span><span class="linha-texto">${esc(textoLinha(fen, l.pv))}</span></button></li>`).join('');
+  $('#posProf').textContent = `Stockfish, profundidade ${posicao.prof}${posicao.calculando ? ' · ainda calculando…' : ''}`;
+}
+
+$('#posLinhas').addEventListener('click', e => {
+  const b = e.target.closest('[data-i]');
+  if (!b) return;
+  posicao.sel = +b.dataset.i;
+  desenharPosicao();
+});
+
+async function analisarPosicao() {
+  const fen = fenDoEditor();
+  const problema = problemaDaPosicao(fen);
+  if (problema) { statusPos(problema, true); return; }
+  const id = ++posicao.id;
+  Object.assign(posicao, { fenAnalisada: fen, linhas: [], sel: 0, prof: 0, origem: null });
+  const g = new Chess(fen);
+  if (g.game_over()) {
+    posicao.calculando = false;
+    statusPos(g.in_checkmate() ? `Xeque-mate. ${g.turn() === 'w' ? 'Pretas' : 'Brancas'} venceram.`
+      : g.in_stalemate() ? 'Afogamento: é empate.' : 'Empate por material insuficiente.');
+    desenharPosicao();
+    return;
+  }
+  motor.iniciar();
+  if (!motor.worker) { statusPos('Não consegui iniciar o motor de xadrez.', true); return; }
+  motor.parar();
+  posicao.calculando = true;
+  statusPos('Calculando…');
+  desenharPosicao();
+  const multipv = Math.min(3, g.moves().length);
+  const r = await motor.analisarLinhas(fen, { multipv, depth: 22, time: 6000 }, (linhas, prof) => {
+    if (id !== posicao.id) return;
+    posicao.linhas = linhas; posicao.prof = prof;
+    desenharPosicao();
+  });
+  if (id !== posicao.id) return;
+  posicao.calculando = false;
+  if (r && r.linhas.length) {
+    posicao.linhas = r.linhas;
+    posicao.prof = Math.max(posicao.prof, ...r.linhas.map(l => l.prof));
+    statusPos('Pronto. Toque numa linha para ver o lance no tabuleiro.');
+  } else statusPos('O motor não respondeu. Toque em Analisar de novo.', true);
+  desenharPosicao();
+}
+
+$('#posAnalisar').addEventListener('click', analisarPosicao);
+
+// ---------- Posição: ler print/foto com a IA ----------
+
+const MODELO_VISAO = 'claude-opus-5-5';
+const ESQUEMA_TABULEIRO = {
+  type: 'object',
+  additionalProperties: false,
+  required: ['encontrou_tabuleiro', 'linhas_tela', 'brancas_embaixo', 'vez', 'observacao'],
+  properties: {
+    encontrou_tabuleiro: { type: 'boolean' },
+    linhas_tela: {
+      type: 'array', items: { type: 'string' },
+      description: '8 strings, the board rows from the top of the image to the bottom; each exactly 8 characters, squares from left to right.',
+    },
+    brancas_embaixo: { type: 'boolean' },
+    vez: { type: 'string', enum: ['w', 'b', '?'] },
+    observacao: { type: 'string' },
+  },
+};
+const PROMPT_TABULEIRO = `This image is a screenshot (usually from a chess app or website) or a photo of a chess board. Transcribe the position exactly as displayed.
+
+- linhas_tela: exactly 8 strings, the rows of the board from the TOP of the image to the BOTTOM. Each string has exactly 8 characters, the squares from LEFT to RIGHT. Use K Q R B N P for white pieces, k q r b n p for black pieces and . for an empty square. Copy what is shown; do not rotate or flip anything.
+- brancas_embaixo: true if White's side is at the bottom of the board as displayed. Use the coordinate labels (files a-h, ranks 1-8) when they are visible; otherwise judge from where the kings and pawns are.
+- vez: whose turn it is, if the image shows it (an active or highlighted clock, a "your turn" message, or the last-move highlight: the side that did not just move is to move). Use "?" if the image does not show it.
+- encontrou_tabuleiro: false if there is no chess board in the image.
+- observacao: one short sentence in Brazilian Portuguese about anything you are unsure of (a hidden or cut-off square, a piece that is hard to identify). Empty string if nothing.
+
+Check every square carefully. Tell bishops from pawns and kings from queens, and ignore arrows, highlights and move hints drawn on the board.`;
+
+async function imagemEmBase64(arquivo) {
+  const bmp = await createImageBitmap(arquivo);
+  const escala = Math.min(1, 2000 / Math.max(bmp.width, bmp.height));
+  const cv = document.createElement('canvas');
+  cv.width = Math.round(bmp.width * escala);
+  cv.height = Math.round(bmp.height * escala);
+  cv.getContext('2d').drawImage(bmp, 0, 0, cv.width, cv.height);
+  if (bmp.close) bmp.close();
+  return cv.toDataURL('image/jpeg', 0.92).split(',')[1];
+}
+
+function erroDaApi(status, corpo) {
+  const msg = (corpo && corpo.error && corpo.error.message) || '';
+  if (status === 401) return 'Chave da API inválida. Confira a chave salva lá embaixo.';
+  if (status === 403) return 'Essa chave não tem permissão para usar a API.';
+  if (status === 429) return 'Limite de uso da API atingido. Espere um pouco e tente de novo.';
+  if (/credit balance/i.test(msg)) return 'A conta da API está sem créditos.';
+  if (status === 529 || status >= 500) return 'A API está sobrecarregada agora. Tente de novo em instantes.';
+  return `Erro ${status} da API${msg ? ': ' + msg : ''}`;
+}
+
+async function pedirLeitura(chave, dados) {
+  let resp;
+  try {
+    resp = await fetch('https://api.anthropic.com/v1/messages', {
+      method: 'POST',
+      headers: {
+        'content-type': 'application/json',
+        'x-api-key': chave,
+        'anthropic-version': '2026-10-21',
+        'anthropic-beta': 'server-side-fallback-2026-07-01',
+        'anthropic-dangerous-direct-browser-access': 'true',
+      },
+      body: JSON.stringify({
+        model: MODELO_VISAO,
+        max_tokens: 16000,
+        fallbacks: 'default',
+        output_config: { effort: 'high', format: { type: 'json_schema', schema: ESQUEMA_TABULEIRO } },
+        messages: [{
+          role: 'user',
+          content: [
+            { type: 'image', source: { type: 'base64', media_type: 'image/jpeg', data: dados } },
+            { type: 'text', text: PROMPT_TABULEIRO },
+          ],
+        }],
+      }),
+    });
+  } catch {
+    throw new Error('Sem conexão com a internet (ou a API não respondeu).');
+  }
+  const corpo = await resp.json().catch(() => null);
+  if (!resp.ok) throw new Error(erroDaApi(resp.status, corpo));
+  if (corpo.stop_reason === 'refusal') throw new Error('A IA não quis ler essa imagem. Monte a posição na mão.');
+  if (corpo.stop_reason === 'max_tokens') throw new Error('A leitura foi cortada no meio. Tente de novo.');
+  const texto = (corpo.content || []).filter(b => b.type === 'text').map(b => b.text).join('');
+  try { return JSON.parse(texto); } catch { throw new Error('A resposta da IA veio num formato inesperado. Tente de novo.'); }
+}
+
+function aplicarLeitura(r) {
+  if (!r.encontrou_tabuleiro) throw new Error('Não achei um tabuleiro nessa imagem.');
+  const linhas = (r.linhas_tela || []).map(s => String(s).replace(/\s/g, ''));
+  if (linhas.length !== 8 || linhas.some(s => s.length !== 8)) throw new Error('A leitura veio incompleta. Tente de novo ou monte a posição na mão.');
+  const casas = {};
+  linhas.forEach((s, i) => [...s].forEach((ch, j) => {
+    if (!/[KQRBNPkqrbnp]/.test(ch)) return;
+    const [f, rank] = r.brancas_embaixo ? [j, 8 - i] : [7 - j, i + 1];
+    casas[COLUNAS[f] + rank] = (ch === ch.toUpperCase() ? 'w' : 'b') + ch.toUpperCase();
+  }));
+  posicao.casas = casas;
+  posicao.virar = !r.brancas_embaixo;
+  const vezLida = r.vez === 'w' || r.vez === 'b';
+  if (vezLida) posicao.vez = r.vez;
+  posicao.ferramenta = 'mao';
+  posicaoMudou();
+
+  const aviso = $('#posLeitura');
+  aviso.textContent = 'Posição lida da imagem. Confira se as peças batem com o print'
+    + (vezLida ? '' : ' e escolha de quem é a vez (a imagem não mostrava)') + '.'
+    + (r.observacao ? ' ' + r.observacao : '');
+  aviso.hidden = false;
+  const problema = problemaDaPosicao(fenDoEditor());
+  if (problema) { statusPos(`${problema} Corrija tocando nas casas e depois toque em Analisar.`, true); return; }
+  analisarPosicao();
+}
+
+async function lerImagem(arquivo) {
+  const foto = $('#posFoto');
+  if (foto.dataset.url) URL.revokeObjectURL(foto.dataset.url);
+  foto.dataset.url = URL.createObjectURL(arquivo);
+  foto.src = foto.dataset.url;
+  $('#posFotoBox').hidden = false;
+
+  const chave = (store.get('chaveApi', '') || '').trim();
+  if (!chave) {
+    $('#posChaveBox').open = true;
+    statusPos('Para ler a imagem sozinho, o app precisa de uma chave da API (veja lá embaixo). Sem ela, monte a posição na mão olhando o print.', true);
+    return;
+  }
+  if (posicao.lendo) return;
+  posicao.lendo = true;
+  posicao.id++; posicao.calculando = false;
+  statusPos('Lendo o tabuleiro da imagem… leva uns 20 a 40 segundos.');
+  desenharPosicao();
+  try {
+    const r = await pedirLeitura(chave, await imagemEmBase64(arquivo));
+    posicao.lendo = false;
+    aplicarLeitura(r);
+  } catch (e) {
+    posicao.lendo = false;
+    statusPos(e.message || 'Não consegui ler a imagem.', true);
+    desenharPosicao();
+  }
+}
+
+$('#abrirPosicao').addEventListener('click', abrirPosicao);
+$('#posVoltar').addEventListener('click', irParaInicio);
+$('#posLer').addEventListener('click', () => $('#posArquivo').click());
+$('#posArquivo').addEventListener('change', e => {
+  const f = e.target.files[0];
+  e.target.value = '';
+  if (f) lerImagem(f);
+});
+$('#posChaveSalvar').addEventListener('click', () => {
+  const v = $('#posChave').value.trim();
+  if (!v || v.startsWith('•')) return;
+  store.set('chaveApi', v);
+  $('#posChave').value = '••••••••••••';
+  statusPos('Chave salva neste aparelho. Agora carregue o print.');
+});
+$('#posChaveApagar').addEventListener('click', () => {
+  store.del('chaveApi');
+  $('#posChave').value = '';
+  statusPos('Chave apagada deste aparelho.');
+});
+$('#posChave').addEventListener('focus', e => { if (e.target.value.startsWith('•')) e.target.value = ''; });
