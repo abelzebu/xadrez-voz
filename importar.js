@@ -34,10 +34,29 @@ function lerPgn(texto) {
 }
 
 const nomeTag = v => (v && v !== '?' ? v : '');
+// Bytes de imagem ou outro arquivo lido como texto (o seletor do Android deixa escolher qualquer arquivo)
+const pareceBinario = t => /[\u0000-\u0008\u000E-\u001F\uFFFD]/.test(String(t).slice(0, 4000));
+const ehImagem = f => /^image\//.test(f.type) || /\.(jpe?g|png|webp|gif|heic|heif)$/i.test(f.name);
+
+function erroPgn(msg, imagem = null) {
+  const box = $('#pgnErro');
+  box.replaceChildren(document.createTextNode(msg));
+  if (imagem) {
+    const b = document.createElement('button');
+    b.className = 'botao-principal';
+    b.style.cssText = 'width:100%;margin-top:10px;padding:12px;font-size:1rem';
+    b.textContent = 'Analisar a posição desse print';
+    b.addEventListener('click', () => { abrirPosicao(); lerImagem(imagem); });
+    box.appendChild(b);
+  }
+  box.hidden = false;
+}
 
 function abrirPgn() {
   mostrarTela('pgn');
-  $('#pgnTexto').value = store.get('pgnTexto', '');
+  let salvo = store.get('pgnTexto', '');
+  if (pareceBinario(salvo)) { salvo = ''; store.del('pgnTexto'); }
+  $('#pgnTexto').value = salvo;
   $('#pgnErro').hidden = true;
   desenharCorPgn();
 }
@@ -49,11 +68,15 @@ function desenharCorPgn() {
 
 function analisarPgn() {
   const texto = $('#pgnTexto').value;
+  if (pareceBinario(texto)) {
+    $('#pgnTexto').value = ''; store.del('pgnTexto');
+    erroPgn('Isso não é um PGN. O PGN é um texto com os lances, tipo "1. e4 e5 2. Cf3…". Copie pelo botão de compartilhar da partida no app e cole aqui.');
+    return;
+  }
   store.set('pgnTexto', texto);
   const r = lerPgn(texto);
-  const erro = $('#pgnErro');
-  if (r.erro) { erro.textContent = r.erro; erro.hidden = false; return; }
-  erro.hidden = true;
+  if (r.erro) { erroPgn(r.erro); return; }
+  $('#pgnErro').hidden = true;
   const cor = config.pgnCor || 'w';
   const brancas = nomeTag(r.tags.White), pretas = nomeTag(r.tags.Black);
   const nomeOutro = (cor === 'w' ? pretas : brancas) || 'Adversário';
@@ -77,7 +100,13 @@ $('#pgnArquivo').addEventListener('change', async e => {
   const f = e.target.files[0];
   e.target.value = '';
   if (!f) return;
-  $('#pgnTexto').value = await f.text();
+  if (ehImagem(f)) {
+    erroPgn('Esse arquivo é uma imagem. A partida inteira precisa do PGN (o texto com os lances). Um print serve para analisar a posição que aparece nele:', f);
+    return;
+  }
+  const texto = await f.text();
+  if (pareceBinario(texto)) { erroPgn('Esse arquivo não é um PGN. Escolha um arquivo .pgn ou cole o texto da partida.'); return; }
+  $('#pgnTexto').value = texto;
   analisarPgn();
 });
 
